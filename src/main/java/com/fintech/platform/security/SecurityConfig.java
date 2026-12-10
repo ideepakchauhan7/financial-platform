@@ -4,6 +4,7 @@ import jakarta.servlet.DispatcherType;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 
 import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,6 +17,9 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 
 import org.springframework.security.core.userdetails.*;
+import org.springframework.beans.factory.annotation.Value;
+
+import org.springframework.security.authorization.AuthorizationDecision;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
@@ -44,185 +48,200 @@ import org.springframework.security.authentication.ProviderManager;
 @EnableWebSecurity
 @EnableMethodSecurity(proxyTargetClass = true)
 public class SecurityConfig {
-        // Password hashing and verification
-        @Bean
-        PasswordEncoder passwordEncoder() {
-                PasswordEncoder bcrypt = new BCryptPasswordEncoder(10);
+    // Password hashing and verification
+    @Bean
+    PasswordEncoder passwordEncoder() {
+        PasswordEncoder bcrypt = new BCryptPasswordEncoder(10);
 
-                PasswordEncoder argon2id = new Argon2PasswordEncoder(16, // Salt length in bytes
-                                32, // Hash length in bytes
-                                1, // Parallelism
-                                19456, // Memory in KiB (19 MiB)
-                                2);
-                return new DelegatingPasswordEncoder("argon2id", Map.of("bcrypt", bcrypt, "argon2id", argon2id));
-        }
+        PasswordEncoder argon2id = new Argon2PasswordEncoder(16, // Salt length in bytes
+                32, // Hash length in bytes
+                1, // Parallelism
+                19456, // Memory in KiB (19 MiB)
+                2);
+        return new DelegatingPasswordEncoder("argon2id", Map.of("bcrypt", bcrypt, "argon2id", argon2id));
+    }
 
-        // Load users directly from the postgreSQL
-        @Bean
-        UserDetailsService userDetailsService(JdbcTemplate jdbc) {
-                return username -> jdbc.query("""
-                                SELECT username,password_hash,role,enabled FROM app_users WHERE username= ?
-                                """, (rs, rowNum) -> User.withUsername(rs.getString("username"))
-                                .password(rs.getString("password_hash"))
-                                .roles(rs.getString("role"))
-                                .disabled(!rs.getBoolean("enabled"))
-                                .build(),
-                                username).stream().findFirst()
-                                .orElseThrow(() -> new UsernameNotFoundException("Invlaid Credentials"));
-        }
+    // Load users directly from the postgreSQL
+    @Bean
+    UserDetailsService userDetailsService(JdbcTemplate jdbc) {
+        return username -> jdbc.query("""
+                SELECT username,password_hash,role,enabled FROM app_users WHERE username= ?
+                """, (rs, rowNum) -> User.withUsername(rs.getString("username"))
+                .password(rs.getString("password_hash"))
+                .roles(rs.getString("role"))
+                .disabled(!rs.getBoolean("enabled"))
+                .build(),
+                username).stream().findFirst()
+                .orElseThrow(() -> new UsernameNotFoundException("Invlaid Credentials"));
+    }
 
-        @Bean
-        AuthenticationManager authenticationManager(
-                        DaoAuthenticationProvider provider,
-                        LoginAttempts attempts) {
+    @Bean
+    AuthenticationManager authenticationManager(
+            DaoAuthenticationProvider provider,
+            LoginAttempts attempts) {
 
-                return new ProviderManager(
-                                List.of(
-                                                new GuardedAuthenticationProvider(
-                                                                provider,
-                                                                attempts)));
-        }
+        return new ProviderManager(
+                List.of(
+                        new GuardedAuthenticationProvider(
+                                provider,
+                                attempts)));
+    }
 
-        // Configure username-password verification
-        @Bean
-        DaoAuthenticationProvider authenticationProvider(UserDetailsService users, PasswordEncoder encoder) {
-                var provider = new DaoAuthenticationProvider(users);
-                provider.setPasswordEncoder(encoder);
-                return provider;
-        }
+    // Configure username-password verification
+    @Bean
+    DaoAuthenticationProvider authenticationProvider(UserDetailsService users, PasswordEncoder encoder) {
+        var provider = new DaoAuthenticationProvider(users);
+        provider.setPasswordEncoder(encoder);
+        return provider;
+    }
 
-        // Authentication failure response
-        @Bean
-        AuthenticationEntryPoint authenticationEntryPoint() {
-                return (request, response, exception) -> {
-                        response.setStatus(401);
-                        response.setHeader("WWW-Authenticate", "Basic realm=\"Financial Platform\"");
-                        response.setContentType("application/json");
-                        response.getWriter().write("""
-                                        {"code" : "UNAUTHENTICATED",
-                                        "message":"Valid authentication is required"}
-                                        """);
-                };
-        }
+    // Authentication failure response
+    @Bean
+    AuthenticationEntryPoint authenticationEntryPoint() {
+        return (request, response, exception) -> {
+            response.setStatus(401);
+            response.setHeader("WWW-Authenticate", "Basic realm=\"Financial Platform\"");
+            response.setContentType("application/json");
+            response.getWriter().write("""
+                    {"code" : "UNAUTHENTICATED",
+                    "message":"Valid authentication is required"}
+                    """);
+        };
+    }
 
-        // Authorication failure response
-        @Bean
-        AccessDeniedHandler accessDeniedHandler() {
-                return (request, response, exception) -> {
-                        response.setStatus(403);
-                        response.setContentType("application/json");
-                        response.getWriter().write("""
-                                        {"code":"ACCESS_DENIED",
-                                        "message":"Access denied"}
-                                        """);
-                };
-        }
+    // Authorication failure response
+    @Bean
+    AccessDeniedHandler accessDeniedHandler() {
+        return (request, response, exception) -> {
+            response.setStatus(403);
+            response.setContentType("application/json");
+            response.getWriter().write("""
+                    {"code":"ACCESS_DENIED",
+                    "message":"Access denied"}
+                    """);
+        };
+    }
 
-        // Configure request security
+    // Configure request security
 
-@Bean
-SecurityFilterChain securityFilterChain(
-        HttpSecurity http,
-        AuthenticationEntryPoint entryPoint,
-        AccessDeniedHandler denied,
-        JwtAuthenticationConverter converter)
-        throws Exception {
+    @Bean
+    @Profile("!keycloak")
+    SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            AuthenticationEntryPoint entryPoint,
+            AccessDeniedHandler denied,
+            JwtAuthenticationConverter converter,
+            @Value("${app.docs.enabled:false}") boolean docsEnabled)
+            throws Exception {
 
-    http
+        http
 
-        .sessionManagement(session -> session
-            .sessionCreationPolicy(
-                SessionCreationPolicy.STATELESS
-            )
-        )
+                .sessionManagement(session -> session
+                        .sessionCreationPolicy(
+                                SessionCreationPolicy.STATELESS))
 
-        .authorizeHttpRequests(auth -> auth
+                .authorizeHttpRequests(auth -> auth
 
-            .dispatcherTypeMatchers(
-                DispatcherType.ERROR
-            ).permitAll()
+                        .dispatcherTypeMatchers(
+                                DispatcherType.ERROR)
+                        .permitAll()
 
-            .requestMatchers(
-                HttpMethod.POST,
+                        .requestMatchers(
+                                HttpMethod.POST,
 
-                "/api/auth/register",
-                "/api/auth/login",
-                "/api/auth/refresh"
+                                "/api/auth/register",
+                                "/api/auth/login",
+                                "/api/auth/refresh"
 
-            ).permitAll()
+                        ).permitAll()
 
-            .requestMatchers(
-                HttpMethod.POST,
+                        .requestMatchers(
+                                HttpMethod.POST,
 
-                "/api/auth/password",
-                "/api/auth/logout"
+                                "/api/auth/password",
+                                "/api/auth/logout"
 
-            ).authenticated()
+                        ).authenticated()
 
-            .requestMatchers(
-                HttpMethod.POST,
-                "/api/customers"
-            ).hasRole("ADMIN")
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/customers")
+                        .hasRole("ADMIN")
 
-            .requestMatchers(
-                HttpMethod.GET,
-                "/api/accounts/search"
-            ).hasRole("ADMIN")
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/accounts/search")
+                        .hasRole("ADMIN")
 
-            .requestMatchers(
-                HttpMethod.POST,
-                "/api/accounts"
-            ).authenticated()
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/accounts")
+                        .authenticated()
 
-            .requestMatchers(
-                HttpMethod.GET,
+                        .requestMatchers(
+                                HttpMethod.GET,
 
-                "/api/customers/*",
-                "/api/customers/*/accounts",
+                                "/api/customers/*",
+                                "/api/customers/*/accounts",
 
-                "/api/accounts/*",
-                "/api/accounts/*/details",
+                                "/api/accounts/*",
+                                "/api/accounts/*/details",
 
-                "/api/accounts/*/transfers",
-                "/api/accounts/*/transfers/slice",
-                "/api/accounts/*/transfers/cursor",
+                                "/api/accounts/*/transfers",
+                                "/api/accounts/*/transfers/slice",
+                                "/api/accounts/*/transfers/cursor",
 
-                "/api/accounts/*/reports/monthly-outgoing"
+                                "/api/accounts/*/reports/monthly-outgoing"
 
-            ).authenticated()
+                        ).authenticated()
+                        .requestMatchers(
+                                HttpMethod.POST,
+                                "/api/v1/transfers")
+                        .hasRole("CUSTOMER")
+                        .requestMatchers(
+                                HttpMethod.GET,
 
-            .anyRequest().denyAll()
-        )
+                                "/v3/api-docs",
 
-        .oauth2ResourceServer(oauth -> oauth
+                                "/v3/api-docs.yaml",
 
-            .jwt(jwt -> jwt
-                .jwtAuthenticationConverter(converter)
-            )
+                                "/v3/api-docs/**",
 
-            .authenticationEntryPoint(entryPoint)
+                                "/swagger-ui.html",
 
-            .accessDeniedHandler(denied)
-        )
+                                "/swagger-ui/**"
 
-        .exceptionHandling(errors -> errors
+                        ).access(
+                                (authentication, context) -> new AuthorizationDecision(docsEnabled))
 
-            .authenticationEntryPoint(entryPoint)
+                        .anyRequest().denyAll())
 
-            .accessDeniedHandler(denied)
-        )
+                .oauth2ResourceServer(oauth -> oauth
 
-        .csrf(csrf -> csrf.disable())
+                        .jwt(jwt -> jwt
+                                .jwtAuthenticationConverter(converter))
 
-        .requestCache(cache -> cache.disable())
+                        .authenticationEntryPoint(entryPoint)
 
-        .httpBasic(basic -> basic.disable())
+                        .accessDeniedHandler(denied))
 
-        .formLogin(form -> form.disable())
+                .exceptionHandling(errors -> errors
 
-        .logout(logout -> logout.disable());
+                        .authenticationEntryPoint(entryPoint)
 
-    return http.build();
-}
+                        .accessDeniedHandler(denied))
+
+                .csrf(csrf -> csrf.disable())
+
+                .requestCache(cache -> cache.disable())
+
+                .httpBasic(basic -> basic.disable())
+
+                .formLogin(form -> form.disable())
+
+                .logout(logout -> logout.disable());
+
+        return http.build();
+    }
 
 }

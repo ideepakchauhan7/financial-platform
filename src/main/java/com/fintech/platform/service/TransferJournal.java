@@ -16,8 +16,8 @@ public class TransferJournal {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void record(long sourceId, long destinationId, BigDecimal amount) {
+    public long record(long sourceId, long destinationId, BigDecimal amount) {
         Transfer transfer = new Transfer(sourceId, destinationId, amount);
-        transfers.save(transfer);
+        return transfers.save(transfer).getId();
     }
 }

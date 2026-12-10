@@ -12,7 +12,10 @@ import jakarta.persistence.PersistenceContext;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -24,9 +27,16 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.math.BigDecimal;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.util.Base64;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import com.fintech.platform.dto.IdentityDtos.*;
 
 import com.fintech.platform.service.IdentityService;
@@ -34,8 +44,37 @@ import com.fintech.platform.service.IdentityService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 @Testcontainers
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@AutoConfigureMockMvc
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 class FinancialPlatformApplicationTests {
+
+    private static final String TEST_PASSWORD = "test-password-long-enough";
+
+    private static final KeyPair TEST_JWT_KEYS = generateTestJwtKeys();
+
+    static String testJwtPrivateKey() {
+        return pem("PRIVATE KEY", TEST_JWT_KEYS.getPrivate().getEncoded());
+    }
+
+    static String testJwtPublicKey() {
+        return pem("PUBLIC KEY", TEST_JWT_KEYS.getPublic().getEncoded());
+    }
+
+    private static KeyPair generateTestJwtKeys() {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            return generator.generateKeyPair();
+        } catch (java.security.GeneralSecurityException ex) {
+            throw new ExceptionInInitializerError(ex);
+        }
+    }
+
+    private static String pem(String type, byte[] encodedKey) {
+        return "-----BEGIN " + type + "-----\n"
+                + Base64.getMimeEncoder(64, new byte[]{'\n'}).encodeToString(encodedKey)
+                + "\n-----END " + type + "-----";
+    }
 
     @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17");
@@ -44,17 +83,11 @@ class FinancialPlatformApplicationTests {
     static void databaseProperties(
             DynamicPropertyRegistry registry) {
 
-        registry.add(
-                "spring.datasource.url",
-                postgres::getJdbcUrl);
-
-        registry.add(
-                "spring.datasource.username",
-                postgres::getUsername);
-
-        registry.add(
-                "spring.datasource.password",
-                postgres::getPassword);
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("app.jwt.private-key", FinancialPlatformApplicationTests::testJwtPrivateKey);
+        registry.add("app.jwt.public-key", FinancialPlatformApplicationTests::testJwtPublicKey);
     }
 
     @Autowired
@@ -74,6 +107,12 @@ class FinancialPlatformApplicationTests {
 
     @Autowired
     private IdentityService identities;
+
+    @Autowired
+    private org.springframework.security.crypto.password.PasswordEncoder encoder;
+
+    @Autowired
+    private MockMvc mvc;
 
     private CustomerResponse createCustomer() {
 

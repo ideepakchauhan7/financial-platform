@@ -1,57 +1,112 @@
-
 package com.fintech.platform.security;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.security.spec.PKCS8EncodedKeySpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
-import java.util.HexFormat;
 
-public final class RefreshTokens {
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import com.nimbusds.jose.jwk.source.JWKSource;
+import com.nimbusds.jose.proc.SecurityContext;
 
-    private static final SecureRandom RANDOM =
-        new SecureRandom();
+import org.springframework.beans.factory.annotation.Value;
 
-    private RefreshTokens() {}
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.jwt.JwtValidators;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 
-    public static String generate() {
+@Configuration
+public class JwtConfig {
 
-        byte[] bytes = new byte[32];
+        public static final String ISSUER = "financial-platform";
+        public static final String AUDIENCE = "financial-api";
+        public static final long ACCESS_SECONDS = 900;
 
-        RANDOM.nextBytes(bytes);
-
-        return Base64.getUrlEncoder()
-            .withoutPadding()
-            .encodeToString(bytes);
-    }
-
-    public static boolean validFormat(String raw) {
-
-        return raw != null
-            && raw.length() == 43
-            && raw.matches("[A-Za-z0-9_-]{43}");
-    }
-
-    public static String hash(String raw) {
-
-        try {
-
-            byte[] digest =
-                MessageDigest.getInstance("SHA-256")
-                    .digest(
-                        raw.getBytes(
-                            StandardCharsets.US_ASCII
-                        )
-                    );
-
-            return HexFormat.of().formatHex(digest);
-
-        } catch (NoSuchAlgorithmException ex) {
-
-            throw new IllegalStateException(
-                "SHA-256 unavailable", ex
-            );
+        @Bean
+        RSAPublicKey jwtPublicKey(
+                        @Value("${app.jwt.public-key}") String pem) {
+                try {
+                        byte[] der = decodePem(pem);
+                        return (RSAPublicKey) KeyFactory.getInstance("RSA")
+                                        .generatePublic(new X509EncodedKeySpec(der));
+                } catch (GeneralSecurityException ex) {
+                        throw new IllegalStateException(
+                                        "Could not read RSA public key", ex);
+                }
         }
-    }
+
+        @Bean
+        RSAPrivateKey jwtPrivateKey(
+                        @Value("${app.jwt.private-key}") String pem) {
+                try {
+                        byte[] der = decodePem(pem);
+                        return (RSAPrivateKey) KeyFactory.getInstance("RSA")
+                                        .generatePrivate(new PKCS8EncodedKeySpec(der));
+                } catch (GeneralSecurityException ex) {
+                        throw new IllegalStateException(
+                                        "Could not read PKCS#8 RSA private key", ex);
+                }
+        }
+
+        @Bean
+        @Profile("!keycloak")
+        JwtDecoder jwtDecoder(RSAPublicKey publicKey) {
+                NimbusJwtDecoder decoder = NimbusJwtDecoder
+                                .withPublicKey(publicKey)
+                                .signatureAlgorithm(SignatureAlgorithm.RS256)
+                                .build();
+
+                decoder.setJwtValidator(
+                                JwtValidators.createDefaultWithIssuer("financial-platform"));
+
+                return decoder;
+        }
+
+        @Bean
+        JwtEncoder jwtEncoder(
+                        RSAPublicKey publicKey,
+                        RSAPrivateKey privateKey) {
+                RSAKey rsaKey = new RSAKey.Builder(publicKey)
+                                .privateKey(privateKey)
+                                .build();
+
+                JWKSource<SecurityContext> source = new ImmutableJWKSet<>(new JWKSet(rsaKey));
+
+                return new NimbusJwtEncoder(source);
+        }
+
+        @Bean
+        JwtAuthenticationConverter jwtAuthenticationConverter() {
+                JwtGrantedAuthoritiesConverter authorities = new JwtGrantedAuthoritiesConverter();
+
+                authorities.setAuthoritiesClaimName("roles");
+                authorities.setAuthorityPrefix("");
+
+                JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+
+                converter.setJwtGrantedAuthoritiesConverter(authorities);
+                return converter;
+        }
+
+        private static byte[] decodePem(String pem) {
+                String body = pem
+                                .replaceAll("-----BEGIN [^-]+-----", "")
+                                .replaceAll("-----END [^-]+-----", "")
+                                .replaceAll("\\s", "");
+
+                return Base64.getDecoder().decode(body);
+        }
 }
